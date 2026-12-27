@@ -21,12 +21,24 @@ import fcntl
 import ipaddress
 
 CHECK = """set -eu
-test -s /etc/os-release || test -s /usr/lib/os-release || test -s /etc/alpine-release || test -s /etc/openwrt_release || test -s /etc/redhat-release || test -s /etc/lsb-release || { echo 'Missing guest OS identity' >&2; exit 1; }
+test -s /etc/debian_version || test -s /etc/os-release || test -s /usr/lib/os-release || test -s /etc/alpine-release || test -s /etc/openwrt_release || test -s /etc/redhat-release || test -s /etc/lsb-release || { echo 'Missing guest OS identity' >&2; exit 1; }
 awk '$2 ~ /:0016$/ && $4 == "0A" {found=1} END {exit !found}' /proc/net/tcp /proc/net/tcp6 || { echo 'Guest SSH port 22 is not listening' >&2; exit 1; }
 https_check() {
+  if [ -s /var/tmp/hosted-ca.crt ]; then export CURL_CA_BUNDLE=/var/tmp/hosted-ca.crt; fi
   for url in https://github.com https://deb.debian.org; do
-    if command -v curl >/dev/null 2>&1; then
+    if [ -x /var/tmp/hosted-https ] && [ -s /var/tmp/hosted-ca.crt ]; then
+      SSL_CERT_FILE=/var/tmp/hosted-ca.crt /var/tmp/hosted-https "$url" && return 0
+    elif command -v curl >/dev/null 2>&1; then
       curl -fLsS --connect-timeout 5 --max-time 15 "$url" -o /dev/null && return 0
+    elif [ -s /var/tmp/hosted-ca.crt ] && command -v openssl >/dev/null 2>&1; then
+      host=${url#https://}
+      # Minimal Devuan ships OpenSSL without curl, wget or a CA bundle.
+      # Require both certificate/hostname validation and an HTTPS response.
+      if response=$(printf 'HEAD / HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n' "$host" |
+          timeout 15 openssl s_client -quiet -verify_return_error -verify_hostname "$host" \\
+            -servername "$host" -connect "$host:443" -CAfile /var/tmp/hosted-ca.crt); then
+        printf '%s\\n' "$response" | grep -Eq '^HTTP/1[.][01] [23][0-9][0-9] ' && return 0
+      fi
     elif command -v uclient-fetch >/dev/null 2>&1; then
       uclient-fetch -T 15 -O /dev/null "$url" && return 0
     elif command -v wget >/dev/null 2>&1 && wget --version 2>/dev/null | grep -q 'GNU Wget'; then
@@ -142,9 +154,51 @@ def native_host_diagnostics(prefix, name, vm=False):
             print('Hosted '+title+' diagnostics unavailable: '+type(error).__name__, file=sys.stderr)
 
 
+# Only retired upstream pct templates need this adapter. Never repack a
+# maintained or cloud image, or write to the original release artifact.
+LEGACY_TEMPLATE = re.compile(
+    r'(?:archlinux-base_20(?:1[6-9]|2[012])|centos-7-default_|debian-[678][.]0-standard_|'
+    r'devuan-[34][.]0-standard_|fedora-(?:2[4-9]|3[3-9])-default_|gentoo-current-(?:default|openrc)_|'
+    r'opensuse-(?:15[.][0-5]|42[.][23])-default_|ubuntu-(?:12[.]04|14[.]04|16[.](?:04|10)|19[.]10)-standard_)'
+    r'[A-Za-z0-9_.-]+_amd64[.]tar[.](?:xz|gz|zst)'
+)
+
+
+def legacy_family(path):
+    if (os.environ.get('GITHUB_REPOSITORY') == 'oneclickvirt/pve_lxc_images' and
+            LEGACY_TEMPLATE.fullmatch(path.name)):
+        return path.name.split('-', 1)[0]
+    return None
+
+
+def consumer_address(bridge, leases):
+    interface = ipaddress.IPv4Interface(bridge)
+    occupied = {entry['address'] for entry in leases}
+    for address in interface.network.hosts():
+        if address != interface.ip and str(address) not in occupied:
+            return str(address), str(interface.netmask), str(interface.network.prefixlen)
+    raise ValueError('no address available on the disposable test bridge')
+
+
+def prepare_legacy_copy(rootfs, folder):
+    # Repack through libarchive, never extract guest paths on the runner.
+    # Private postfix devices cannot be created by unprivileged LXC. Incus
+    # refuses to template a resolver symlink pointing outside the rootfs.
+    target = folder / 'consumer-rootfs.tar'
+    omit = ['var/spool/postfix/dev/random', 'var/spool/postfix/dev/urandom',
+            'etc/resolv.conf', 'etc/ssh/ssh_host_*_key*', 'etc/dropbear/dropbear_*_host_key']
+    run(['bsdtar', '--format', 'pax', *['--exclude='+item for item in omit],
+         '-cf', str(target), '@'+str(rootfs.resolve())], timeout=300)
+    return target
+
+
 def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
     alias='image-'+uuid.uuid4().hex[:12]; name='test-'+uuid.uuid4().hex[:12]
     prefix=['sudo', cli]
+    family = legacy_family(rootfs) if not vm else None
+    if family:
+        rootfs_name = rootfs.name
+        rootfs = prepare_legacy_copy(rootfs, folder)
     def execute(script):
         result=run(prefix+['exec',name,'--','/bin/sh','-c',script],capture_output=True,text=True,timeout=50)
         return result.stdout.strip()
@@ -178,6 +232,15 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
             address=run(prefix+['network','get','imagebr0','ipv4.address'],capture_output=True,text=True).stdout.strip()
             gateway=str(ipaddress.IPv4Interface(address).ip)
             run(prefix+['config','set',name,'user.hosted_dns',gateway])
+            if family in ('debian', 'devuan', 'gentoo'):
+                # pct normally assigns the guest address. The dhclient
+                # shipped by legacy Debian cannot obtain a modern lease.
+                leases = run(prefix+['network','list-leases','imagebr0','--format=json'],
+                             capture_output=True, text=True)
+                ip, mask, bits = consumer_address(address, json.loads(leases.stdout))
+                run(prefix+['config','device','override',name,'eth0','ipv4.address='+ip])
+                run(prefix+['config','set',name,'user.hosted_ip='+ip,
+                            'user.hosted_mask='+mask,'user.hosted_prefix='+bits])
         # Older images have init systems that need nesting for their own mount units.
         if not vm: run(prefix+['config','set',name,'security.nesting','true'])
         try:
@@ -198,6 +261,20 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
                 print('Incus instance diagnostics unavailable: '+type(diagnostic_error).__name__,file=sys.stderr)
             native_host_diagnostics(prefix, name, vm=vm)
             raise
+        if family:
+            print('Provisioning archived pct consumer:', family, flush=True)
+            run(prefix+['file','push','/etc/ssl/certs/ca-certificates.crt',
+                        name+'/var/tmp/hosted-ca.crt','--mode=0644'], capture_output=True)
+            if family == 'debian' and rootfs_name.startswith('debian-6.'):
+                # OpenSSL 0.9.8 only supports TLS 1.0. Exercise the guest
+                # network with a modern test client, never disable TLS checks.
+                print('Debian 6: checking guest networking with a temporary HTTPS client')
+                probe = folder / 'hosted-https'
+                run(['go', 'build', '-o', str(probe), str(Path(__file__).with_name('legacy_https.go'))],
+                    env={'CGO_ENABLED': '0'}, timeout=180)
+                run(prefix+['file','push',str(probe),name+'/var/tmp/hosted-https','--mode=0755'])
+            script = Path(__file__).with_name('provision_pct_guest.sh').read_text()
+            run(prefix+['exec',name,'--','/bin/sh','-e','-c',script,'provision',family], timeout=360)
         boot=ready()
         run(prefix+['restart',name,'--force'],timeout=180)
         ready(boot)
@@ -543,6 +620,23 @@ def unpack(path, folder, runtime):
                    '/etc/sysconfig/network-scripts/ifcfg-eth0':('ifcfg.tpl','DEVICE=eth0\nBOOTPROTO=dhcp\nONBOOT=yes\nTYPE=Ethernet\n'),
                    '/etc/systemd/network/10-hosted-eth0.network':('network.tpl','[Match]\nName=eth0\n[Network]\nDHCP=yes\n')}
         print('Provisioning legacy Proxmox template network for the disposable test guest')
+    family = legacy_family(path)
+    if family in ('debian', 'devuan'):
+        templates['/etc/network/interfaces'] = ('interfaces.tpl',
+            'auto lo\niface lo inet loopback\nauto eth0\niface eth0 inet static\n'
+            '    address {{ config_get("user.hosted_ip", "") }}\n'
+            '    netmask {{ config_get("user.hosted_mask", "") }}\n'
+            '    gateway {{ config_get("user.hosted_dns", "") }}\n')
+    if family == 'gentoo':
+        templates['/etc/conf.d/net'] = ('net.tpl',
+            'config_eth0="{{ config_get("user.hosted_ip", "") }}/{{ config_get("user.hosted_prefix", "") }}"\n'
+            'routes_eth0="default gw {{ config_get("user.hosted_dns", "") }}"\n')
+    if family == 'opensuse':
+        # Wicked reads a separate configuration and the archive contains
+        # an example static gateway that prevents DHCP recovery.
+        templates['/etc/sysconfig/network/ifcfg-eth0'] = (
+            'wicked.tpl', "BOOTPROTO='dhcp4'\nSTARTMODE='auto'\n")
+        templates['/etc/sysconfig/network/ifroute-eth0'] = ('route.tpl', '# DHCP\n')
     # Raw LXC/PVE archives require consumer-provided DNS, just as pct create
     # supplies nameserver settings. Use the disposable bridge DNS, never the
     # host's loopback stub resolver, and retain this provisioning after restart.

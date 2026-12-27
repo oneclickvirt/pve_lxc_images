@@ -8,6 +8,7 @@ name: Hosted published image tests
         options:
         - smoke
         - maintained
+        - legacy
         - full
         default: smoke
       image:

@@ -38,11 +38,14 @@ def matrix(assets,repo,scope,kind):
     selected=[]
     for asset in assets:
         issue=next((i for i in issues if i['image']==asset['name'] and i['asset_id']==asset['id'] and i['updated_at']==asset['updated_at']),None)
-        if issue and scope != 'full' and not os.environ.get('IMAGE'):
+        if issue and scope not in ('full', 'legacy') and not os.environ.get('IMAGE'):
             print('Archived incompatible image excluded:',asset['name'],issue['reason'])
         else:selected.append(asset)
     assets=selected
-    if scope not in ('smoke','maintained','full'):raise ValueError('invalid suite scope')
+    if scope not in ('smoke','maintained','legacy','full'):raise ValueError('invalid suite scope')
+    if scope == 'legacy':
+        from hosted_image_test import LEGACY_TEMPLATE
+        assets = [asset for asset in assets if LEGACY_TEMPLATE.fullmatch(asset['name'])]
     if scope == 'maintained':
         # A dated snapshot is immutable. Exercise the latest snapshot of each
         # maintained OS, release, architecture and flavour in this suite only.
@@ -125,7 +128,7 @@ def validate_batch(items, repo):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download','validate-batch'])
-    parser.add_argument('--scope',choices=['smoke','maintained','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
+    parser.add_argument('--scope',choices=['smoke','maintained','legacy','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
     args=parser.parse_args();repo=os.environ['GITHUB_REPOSITORY']
     if args.command == 'validate-batch':
         validate_batch(json.loads(os.environ['ASSETS']), repo)
