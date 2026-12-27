@@ -523,7 +523,7 @@ def unpack(path, folder, runtime):
                 paths[name]=target
         if expected not in paths or not ({'rootfs.squashfs','disk.qcow2'}&paths.keys()):raise ValueError('incomplete image pair')
         return paths[expected],paths.get('disk.qcow2',paths.get('rootfs.squashfs'))
-    if not path.name.endswith(('.tar.xz','.tar.zst')):raise ValueError('unknown image format')
+    if not path.name.endswith(('.tar.xz','.tar.zst','.tar.gz')):raise ValueError('unknown image format')
     arch='aarch64' if os.uname().machine=='aarch64' else 'x86_64'
     metadata=folder/'metadata.tar.xz'
     value=f'architecture: {arch}\ncreation_date: {int(time.time())}\nproperties:\n  description: Hosted validation of public LXC rootfs\n'

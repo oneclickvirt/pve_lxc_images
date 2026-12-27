@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import sys
+import urllib.parse
 from release_assets import Publisher
 
 
@@ -21,7 +24,7 @@ def published(publisher):
         if release['draft'] or release['prerelease'] or release['tag_name']=='processed':continue
         for asset in publisher.assets(release['id']).values():
             name=asset['name']
-            if asset.get('state')!='uploaded' or not asset.get('size') or not re.fullmatch(r'[A-Za-z0-9_.-]+\.(qcow2|zip|tar\.xz|tar\.zst)',name):continue
+            if asset.get('state')!='uploaded' or not asset.get('size') or not re.fullmatch(r'[A-Za-z0-9_.-]+\.(qcow2|zip|tar\.xz|tar\.zst|tar\.gz)',name):continue
             old=assets.get(name)
             if old is None or asset['updated_at']>old['updated_at']:
                 assets[name]=dict(asset,tag=release['tag_name'])
@@ -35,15 +38,27 @@ def matrix(assets,repo,scope,kind):
     selected=[]
     for asset in assets:
         issue=next((i for i in issues if i['image']==asset['name'] and i['asset_id']==asset['id'] and i['updated_at']==asset['updated_at']),None)
-        if issue and not os.environ.get('IMAGE'):
+        if issue and scope != 'full' and not os.environ.get('IMAGE'):
             print('Archived incompatible image excluded:',asset['name'],issue['reason'])
         else:selected.append(asset)
     assets=selected
-    if scope not in ('smoke','full'):raise ValueError('invalid suite scope')
+    if scope not in ('smoke','maintained','full'):raise ValueError('invalid suite scope')
+    if scope == 'maintained':
+        # A dated snapshot is immutable. Exercise the latest snapshot of each
+        # maintained OS, release, architecture and flavour in this suite only.
+        latest = {}
+        for asset in assets:
+            if asset['tag'] != 'maintained':
+                continue
+            name = asset['name']
+            key = re.sub(r'_[0-9]{8}(?=_(?:amd64|arm64)[.])', '', name)
+            if key not in latest or name > latest[key]['name']:
+                latest[key] = asset
+        assets = list(latest.values())
     for asset in sorted(assets,key=lambda a:a['name']):
         name=asset['name'];vm=name.endswith('.qcow2') or name.endswith('_kvm.zip')
         if (kind=='vm')!=vm:continue
-        arch='arm64' if re.search(r'_(arm64|aarch64)_',name) else 'amd64'
+        arch='arm64' if re.search(r'_(arm64|aarch64)(?:_|[.])',name) else 'amd64'
         if repo=='lxc_amd64_images' and arch!='amd64':continue
         if repo=='lxc_arm_images' and arch!='arm64':continue
         if scope=='smoke':
@@ -51,16 +66,70 @@ def matrix(assets,repo,scope,kind):
                 if not re.fullmatch(r'debian(12|13)\.qcow2',name):continue
             elif not re.search(r'^(debian_(12_bookworm|13_trixie)|alpine_3\.24_3\.24)_',name):continue
             elif '_cloud.' in name:continue
-        rows.append({'image':name,'tag':asset['tag'],'arch':arch,'runner':'ubuntu-24.04-arm' if arch=='arm64' else 'ubuntu-24.04'})
-    if not rows:raise ValueError('no published images selected')
-    if len(rows)>256:raise ValueError('suite exceeds GitHub matrix limit; select a smaller catalog')
-    return {'include':rows}
+        rows.append(dict(image=name, arch=arch, tag=asset['tag'], size=asset['size'],
+                         digest=asset.get('digest')))
+    if not rows:
+        raise ValueError('no published images selected')
+    return batches(rows)
+
+
+def batches(rows):
+    # Keep each batch on a native runner and bound simultaneous disk use.
+    # Six sequential rootfs checks still fit the 75 minute job budget.
+    jobs = []
+    for arch, runner in [('arm64', 'ubuntu-24.04-arm'), ('amd64', 'ubuntu-24.04')]:
+        selected = [row for row in rows if row['arch'] == arch]
+        width = 6 if len(rows) > 256 else 1
+        for start in range(0, len(selected), width):
+            items = selected[start:start + width]
+            jobs.append(dict(runner=runner, arch=arch, first=items[0]['image'], assets=items))
+    if len(jobs) > 256:
+        raise ValueError('too many batches; select a smaller suite')
+    return {'include': jobs}
+
+
+def validate_batch(items, repo):
+    if not isinstance(items, list) or not 1 <= len(items) <= 6:
+        raise ValueError('expected one to six templates')
+    failures = []
+    for item in items:
+        name = item['image']
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+[.]tar[.](?:xz|zst|gz)', name):
+            raise ValueError('unsafe asset name')
+        print('::group::' + name, flush=True)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / name
+                url = ('https://github.com/' + repo + '/releases/download/' +
+                       urllib.parse.quote(item['tag'], safe='') + '/' + name)
+                subprocess.run(['curl', '-fsSL', '--connect-timeout', '15', '--max-time', '900',
+                                '--retry', '3', '--retry-max-time', '180', '-o', str(path), url],
+                               check=True, timeout=1200)
+                if path.stat().st_size != item['size']:
+                    raise ValueError('asset size mismatch')
+                if item.get('digest') and item['digest'] != 'sha256:' + Publisher.digest(path):
+                    raise ValueError('asset checksum mismatch')
+                subprocess.run([sys.executable, str(Path(__file__).with_name('hosted_image_test.py')),
+                                '--file', str(path), '--runtime', 'incus'], check=True)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f'::error::{name}: {error}', flush=True)
+            failures.append(name)
+        finally:
+            if os.environ.get('GITHUB_STEP_SUMMARY'):
+                with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
+                    print('- `' + name + '` ' + ('FAIL' if name in failures else 'PASS'), file=report)
+            print('::endgroup::', flush=True)
+    if failures:
+        raise SystemExit('Failed templates: ' + ', '.join(failures))
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download'])
-    parser.add_argument('--scope',choices=['smoke','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
+    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download','validate-batch'])
+    parser.add_argument('--scope',choices=['smoke','maintained','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
     args=parser.parse_args();repo=os.environ['GITHUB_REPOSITORY']
+    if args.command == 'validate-batch':
+        validate_batch(json.loads(os.environ['ASSETS']), repo)
+        return
     publisher=Publisher(repo,os.environ['GH_TOKEN'])
     if args.command=='matrix':
         assets=published(publisher)
@@ -74,7 +143,7 @@ def main():
         name=os.environ['IMAGE'];tag=os.environ['TAG']
         release=publisher.ensure_release(tag);asset=publisher.assets(release['id']).get(name)
         if not asset or asset.get('state')!='uploaded':raise RuntimeError('expected release asset is unavailable')
-        if Path(name).name!=name or not re.fullmatch(r'[A-Za-z0-9_.-]+\.(qcow2|zip|tar\.xz|tar\.zst)',name):raise ValueError('unsafe asset path')
+        if Path(name).name!=name or not re.fullmatch(r'[A-Za-z0-9_.-]+\.(qcow2|zip|tar\.xz|tar\.zst|tar\.gz)',name):raise ValueError('unsafe asset path')
         path=Path(name);temp=Path(name+'.partial')
         subprocess.run(['curl','--fail','--location','--connect-timeout','15','--max-time','900','--retry','3',
                         '--retry-max-time','180','-o',str(temp),asset['browser_download_url']],check=True,timeout=1200)
