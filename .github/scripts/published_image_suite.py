@@ -38,11 +38,14 @@ def matrix(assets,repo,scope,kind):
     selected=[]
     for asset in assets:
         issue=next((i for i in issues if i['image']==asset['name'] and i['asset_id']==asset['id'] and i['updated_at']==asset['updated_at']),None)
-        if issue and scope not in ('full', 'legacy') and not os.environ.get('IMAGE'):
+        if issue and scope not in ('full', 'legacy', 'compatibility') and not os.environ.get('IMAGE'):
             print('Archived incompatible image excluded:',asset['name'],issue['reason'])
         else:selected.append(asset)
     assets=selected
-    if scope not in ('smoke','maintained','legacy','full'):raise ValueError('invalid suite scope')
+    if scope == 'compatibility':
+        from legacy_cgroup import ARCHIVES
+        assets = [asset for asset in assets if asset['name'] in ARCHIVES]
+    if scope not in ('smoke','maintained','legacy','compatibility','full'):raise ValueError('invalid suite scope')
     if scope == 'legacy':
         from hosted_image_test import LEGACY_TEMPLATE
         assets = [asset for asset in assets if LEGACY_TEMPLATE.fullmatch(asset['name'])]
@@ -99,6 +102,7 @@ def validate_batch(items, repo):
         name = item['image']
         if not re.fullmatch(r'[A-Za-z0-9_.-]+[.]tar[.](?:xz|zst|gz)', name):
             raise ValueError('unsafe asset name')
+        compatibility = False
         print('::group::' + name, flush=True)
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -112,15 +116,22 @@ def validate_batch(items, repo):
                     raise ValueError('asset size mismatch')
                 if item.get('digest') and item['digest'] != 'sha256:' + Publisher.digest(path):
                     raise ValueError('asset checksum mismatch')
-                subprocess.run([sys.executable, str(Path(__file__).with_name('hosted_image_test.py')),
-                                '--file', str(path), '--runtime', 'incus'], check=True)
+                import legacy_cgroup
+                compatibility = legacy_cgroup.needs_legacy_host(name)
+                if compatibility:
+                    legacy_cgroup.validate(path)
+                else:
+                    subprocess.run([sys.executable, str(Path(__file__).with_name('hosted_image_test.py')),
+                                    '--file', str(path), '--runtime', 'incus'], check=True)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             print(f'::error::{name}: {error}', flush=True)
             failures.append(name)
         finally:
             if os.environ.get('GITHUB_STEP_SUMMARY'):
                 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
-                    print('- `' + name + '` ' + ('FAIL' if name in failures else 'PASS'), file=report)
+                    result = 'FAIL' if name in failures else 'PASS'
+                    note = ' (isolated cgroup v1 host only)' if compatibility else ''
+                    print('- `' + name + '` ' + result + note, file=report)
             print('::endgroup::', flush=True)
     if failures:
         raise SystemExit('Failed templates: ' + ', '.join(failures))
@@ -128,7 +139,7 @@ def validate_batch(items, repo):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('command',choices=['matrix','download','validate-batch'])
-    parser.add_argument('--scope',choices=['smoke','maintained','legacy','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
+    parser.add_argument('--scope',choices=['smoke','maintained','legacy','compatibility','full'],default='smoke');parser.add_argument('--kind',choices=['container','vm'],default='container')
     args=parser.parse_args();repo=os.environ['GITHUB_REPOSITORY']
     if args.command == 'validate-batch':
         validate_batch(json.loads(os.environ['ASSETS']), repo)

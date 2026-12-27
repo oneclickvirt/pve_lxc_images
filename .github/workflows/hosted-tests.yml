@@ -9,6 +9,7 @@ name: Hosted published image tests
         - smoke
         - maintained
         - legacy
+        - compatibility
         - full
         default: smoke
       image:

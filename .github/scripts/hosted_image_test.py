@@ -192,6 +192,12 @@ def prepare_legacy_copy(rootfs, folder):
     return target
 
 
+def image_import_timeout(rootfs):
+    """Allow larger archived templates time to unpack on hosted runners."""
+    size_mib = max(1, rootfs.stat().st_size // (1024 * 1024))
+    return min(900, max(180, 120 + size_mib))
+
+
 def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
     alias='image-'+uuid.uuid4().hex[:12]; name='test-'+uuid.uuid4().hex[:12]
     prefix=['sudo', cli]
@@ -219,10 +225,14 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
         print('Last guest readiness error: '+last_error)
         raise RuntimeError('guest boot, SSH listener or external network check timed out')
     try:
-        run(prefix+['image','import',str(metadata),str(rootfs),'--alias',alias],timeout=180)
-        command=prefix+['init',alias,name,'-c','limits.memory=1GiB']
+        unpack_timeout = image_import_timeout(rootfs)
+        run(prefix+['image','import',str(metadata),str(rootfs),'--alias',alias],timeout=unpack_timeout)
+        # The archived Fedora 36 DNF transaction loads both full repository
+        # indexes while provisioning SSH. Leave headroom for the solver.
+        memory = '2GiB' if family == 'fedora' and rootfs_name == 'fedora-36-default_20220622_amd64.tar.xz' else '1GiB'
+        command=prefix+['init',alias,name,'-c','limits.memory='+memory]
         if vm: command+=['--vm','-c','security.secureboot=false']
-        run(command)
+        run(command, timeout=unpack_timeout)
         if vm and cli == 'incus':
             # Incus derives the CD serial from its device name. The upstream
             # loader expects scsi-0QEMU_QEMU_CD-ROM_incus_agent, so this must

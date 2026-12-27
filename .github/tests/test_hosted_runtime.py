@@ -185,7 +185,64 @@ class FirmwareFallbackTests(unittest.TestCase):
             self.assertFalse(runtime.firmware_without_kernel(console))
 
 
+class ImageImportTimeoutTests(unittest.TestCase):
+    def test_import_and_init_use_the_repacked_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            archive = folder / 'consumer-rootfs.tar'
+            with archive.open('wb') as output:
+                output.truncate(800 * 1024 * 1024)
+            source = folder / 'centos-7-default_20171212_amd64.tar.zst'
+            source.touch()
+            with mock.patch.dict(runtime.os.environ, {'GITHUB_REPOSITORY': 'oneclickvirt/pve_lxc_images'}), \
+                 mock.patch.object(runtime, 'prepare_legacy_copy', return_value=archive), \
+                 mock.patch.object(runtime, 'run', side_effect=[None, RuntimeError('stop after init')]) as execute, \
+                 mock.patch.object(runtime.subprocess, 'run'):
+                with self.assertRaisesRegex(RuntimeError, 'stop after init'):
+                    runtime.native_test(folder, folder / 'meta.tar.xz', source)
+            first, second = execute.call_args_list
+            self.assertIn(str(archive), first.args[0])
+            self.assertIn('init', second.args[0])
+            self.assertIn('limits.memory=1GiB', second.args[0])
+            self.assertEqual([first.kwargs['timeout'], second.kwargs['timeout']], [900, 900])
+
+    def test_archived_fedora_index_solver_has_memory_headroom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / 'fedora-36-default_20220622_amd64.tar.xz'
+            source.touch()
+            with mock.patch.dict(runtime.os.environ, GITHUB_REPOSITORY='oneclickvirt/pve_lxc_images'), \
+                 mock.patch.object(runtime, 'prepare_legacy_copy', return_value=source), \
+                 mock.patch.object(runtime, 'run', side_effect=[None, RuntimeError('stop at init')]) as execute, \
+                 mock.patch.object(runtime.subprocess, 'run'):
+                with self.assertRaisesRegex(RuntimeError, 'stop at init'):
+                    runtime.native_test(folder, folder / 'meta.tar.xz', source)
+            self.assertIn('limits.memory=2GiB', execute.call_args_list[1].args[0])
+
+    def test_import_timeout_scales_with_archive_size_and_has_bounds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / 'rootfs.tar.zst'
+            with archive.open('wb') as output:
+                output.truncate(8 * 1024 * 1024)
+            self.assertEqual(runtime.image_import_timeout(archive), 180)
+            with archive.open('wb') as output:
+                output.truncate(800 * 1024 * 1024)
+            self.assertGreater(runtime.image_import_timeout(archive), 180)
+            with archive.open('wb') as output:
+                output.truncate(2 * 1024 * 1024 * 1024)
+            self.assertEqual(runtime.image_import_timeout(archive), 900)
+            with archive.open('wb') as output:
+                output.truncate(1)
+            self.assertEqual(runtime.image_import_timeout(archive), 180)
+
+
 class NativeStartupDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.rootfs = Path(folder.name) / 'rootfs.tar.xz'
+        self.rootfs.touch()
+
     def test_vm_host_diagnostics_capture_console_without_guest_agent_or_tokens(self):
         output = io.StringIO()
         diagnostic = subprocess.CompletedProcess(['fixture'], 0, 'x' * 15000, '')
@@ -240,7 +297,7 @@ class NativeStartupDiagnosticsTests(unittest.TestCase):
              mock.patch.object(runtime.subprocess,'run',side_effect=[diagnostic, subprocess.CompletedProcess(['journalctl'],0,'',''), None, None]) as execute, \
              redirect_stderr(output):
             with self.assertRaises(subprocess.CalledProcessError):
-                runtime.native_test(Path('/tmp'),SimpleNamespace(name='image.tar.xz'),Path('/tmp/rootfs.tar.xz'))
+                runtime.native_test(self.rootfs.parent, self.rootfs.parent / 'image.tar.xz', self.rootfs)
         self.assertIn('x'*100,output.getvalue())
         self.assertLessEqual(len(output.getvalue()),6100)
         diagnostic_call=execute.call_args_list[0]
@@ -259,7 +316,7 @@ class NativeStartupDiagnosticsTests(unittest.TestCase):
              ]), \
              redirect_stderr(output):
             with self.assertRaises(subprocess.CalledProcessError) as raised:
-                runtime.native_test(Path('/tmp'),SimpleNamespace(name='image.tar.xz'),Path('/tmp/rootfs.tar.xz'))
+                runtime.native_test(self.rootfs.parent, self.rootfs.parent / 'image.tar.xz', self.rootfs)
         self.assertIs(raised.exception,failure)
         self.assertIn('diagnostics unavailable: TimeoutExpired',output.getvalue())
 
