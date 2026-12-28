@@ -77,6 +77,7 @@ class LegacyCgroupTests(unittest.TestCase):
     @patch('legacy_cgroup.subprocess.Popen')
     @patch('legacy_cgroup.subprocess.run')
     def test_guest_failure_stops_vm_and_removes_keys(self, run, popen, *_):
+        name = next(iter(compat.ARCHIVES))
         def command(args, cwd, env, **kwargs):
             self.assertNotIn('GH_TOKEN', env)
             self.assertNotIn('GITHUB_TOKEN', env)
@@ -91,6 +92,8 @@ class LegacyCgroupTests(unittest.TestCase):
                 self.assertIn('StrictHostKeyChecking=yes', args)
                 if 'python3 -u' in args[-1]:
                     self.assertIn(b'native_test(folder, metadata, rootfs)', kwargs['input'])
+                    self.assertIn('OCV_TEST_IMAGE=' + name, args[-1])
+                    self.assertNotIn(b'sys.argv[1]', kwargs['input'])
                     raise subprocess.CalledProcessError(1, args)
         run.side_effect = command
         popen.return_value.poll.return_value = None
