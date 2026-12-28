@@ -9,7 +9,8 @@ wait_systemd() {
         count=$((count+1))
         if [ "$count" -ge 30 ]; then
             echo "Guest systemd did not start on the current cgroup hierarchy" >&2
-            exit 1
+            # Distinguish the initial systemd timeout from package/SSH errors.
+            exit 75
         fi
         sleep 1
     done

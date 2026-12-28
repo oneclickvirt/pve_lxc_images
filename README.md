@@ -12,7 +12,7 @@
 
 `maintained` 发布使用组织 `lxc_amd64_images` 的公开镜像作为来源，在 GitHub 托管 runner 上验证启动、SSH、HTTPS/DNS 和重启，再无损重压缩成 Proxmox 支持的 `.tar.zst`，重新验证后发布。每周自动同步，支持手动选择发行版。历史发布文件继续保留。
 
-已确认不能提供正常 SSH 的历史基础模板记录在 `.github/known-image-issues.json`。常规批量验收隔离这些确切版本；手动指定文件名仍可复查，资产被替换后会自动重新纳入验收。
+`.github/known-image-issues.json` 按文件名、资产 ID 和更新时间记录已验证的旧模板限制。选择 `hosted-tests.yml` 的 `compatibility` 可单独复测这批模板。先在普通节点上启动，只有旧版 systemd 或首次就绪检查超时才会在隔离的 cgroup v1 虚拟机中对照测试。两种环境都要验证 SSH 监听、外网和重启，只有兼容环境通过时才显示警告。
 
 ## 说明
 

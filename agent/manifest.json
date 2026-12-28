@@ -4,8 +4,8 @@
   "mcp": true,
   "files": {
     "agent/profile.json": "d5a70ffe32d5c42b5871412227d58d84c835f944dacc20a67c5292dc1c62aed0",
-    "skills/oneclickvirt-pve-lxc-images/SKILL.md": "949a76c5818f93d93b1b11b0ad5ab048109e792d4c6905ec6eda777c46fc5bca",
-    "skills/oneclickvirt-pve-lxc-images/SKILL_ZH.md": "386f1bcf51ecd95e920f2f9ff32d917ef40759a500a3db3d4044cf1a14f50326",
+    "skills/oneclickvirt-pve-lxc-images/SKILL.md": "45e49bfc762d6d2af554f0a83700ccd8d290a8a7ff0ce428c09ba52d53f60a8c",
+    "skills/oneclickvirt-pve-lxc-images/SKILL_ZH.md": "064e3ede6b07ce7264b8a8decdf4281025365cb46ec8bcd8691b89435d057aa8",
     "agent/server.py": "f4fe673f355a9b8ab06b4f8c1f90251e0ad79e1d9324ee4d62eff5e12ac45b74"
   }
 }

@@ -15,6 +15,7 @@ metadata:
 - 用 release_assets 查询所需操作系统的实际标签；latest 仅代表最近一次发布，不代表全部发行版目录。
 - 按系统及架构过滤真实文件名；结果为空即为不可用，不自动以 amd64 替代 ARM64。
 - 区分 rootfs/LXC、Incus/LXD 元数据配对、QCOW2/KVM 和 ISO，导入前核对校验及验证信息，不将模板当作程序执行。
+- 使用 hosted-tests.yml 的 compatibility 套件复测历史模板。仅对 .github/known-image-issues.json 中已确认的具体归档提示 cgroup v1 要求，先核对资产 ID 和更新时间。
 
 ## 安装和更新
 

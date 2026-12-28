@@ -14,6 +14,31 @@ import published_image_suite as suite
 
 @patch.dict(os.environ, GITHUB_REPOSITORY='oneclickvirt/pve_lxc_images', RUNNER_ENVIRONMENT='github-hosted')
 class LegacyCgroupTests(unittest.TestCase):
+    def test_known_issues_only_cover_the_confirmed_archives(self):
+        entries = json.loads(Path('.github/known-image-issues.json').read_text())['issues']
+        self.assertCountEqual([item['image'] for item in entries], compat.ARCHIVES)
+        self.assertTrue(all('cgroup v1' in item['reason'] for item in entries))
+
+    @patch('legacy_cgroup.needs_legacy_host', return_value=True)
+    @patch('legacy_cgroup.validate')
+    @patch('hosted_image_test.unpack', return_value=('metadata', 'rootfs'))
+    @patch('hosted_image_test.native_test')
+    def test_compare_only_after_initial_readiness_timeout(self, native, unpack, compare, eligible):
+        from hosted_image_test import InitialGuestTimeout
+        path = Path(next(iter(compat.ARCHIVES)))
+        self.assertFalse(suite.validate_archive(path))
+        compare.assert_not_called()
+        native.side_effect = RuntimeError('restart failed')
+        with self.assertRaisesRegex(RuntimeError, 'restart failed'):
+            suite.validate_archive(path)
+        compare.assert_not_called()
+        native.side_effect = InitialGuestTimeout('systemd')
+        self.assertTrue(suite.validate_archive(path))
+        compare.assert_called_once_with(path)
+        compare.side_effect = RuntimeError('v1 failed')
+        with self.assertRaisesRegex(RuntimeError, 'v1 failed'):
+            suite.validate_archive(path)
+
     def test_only_the_exact_archives_and_their_repository_are_eligible(self):
         name = 'ubuntu-16.04-standard_16.04-1_amd64.tar.zst'
         with patch.object(Path, 'exists', return_value=True):

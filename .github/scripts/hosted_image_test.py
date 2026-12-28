@@ -198,6 +198,10 @@ def image_import_timeout(rootfs):
     return min(900, max(180, 120 + size_mib))
 
 
+class InitialGuestTimeout(RuntimeError):
+    """The archived guest did not reach its first ready state."""
+
+
 def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
     alias='image-'+uuid.uuid4().hex[:12]; name='test-'+uuid.uuid4().hex[:12]
     prefix=['sudo', cli]
@@ -223,7 +227,8 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
         native_diagnostics(prefix, name)
         native_host_diagnostics(prefix, name, vm=vm)
         print('Last guest readiness error: '+last_error)
-        raise RuntimeError('guest boot, SSH listener or external network check timed out')
+        error = InitialGuestTimeout if previous is None else RuntimeError
+        raise error('guest boot, SSH listener or external network check timed out')
     try:
         unpack_timeout = image_import_timeout(rootfs)
         run(prefix+['image','import',str(metadata),str(rootfs),'--alias',alias],timeout=unpack_timeout)
@@ -284,7 +289,12 @@ def native_test(folder, metadata, rootfs, vm=False, cli='incus'):
                     env={'CGO_ENABLED': '0'}, timeout=180)
                 run(prefix+['file','push',str(probe),name+'/var/tmp/hosted-https','--mode=0755'])
             script = Path(__file__).with_name('provision_pct_guest.sh').read_text()
-            run(prefix+['exec',name,'--','/bin/sh','-e','-c',script,'provision',family], timeout=360)
+            try:
+                run(prefix+['exec',name,'--','/bin/sh','-e','-c',script,'provision',family], timeout=360)
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode == 75:
+                    raise InitialGuestTimeout('guest systemd activation timed out') from exc
+                raise
         boot=ready()
         run(prefix+['restart',name,'--force'],timeout=180)
         ready(boot)

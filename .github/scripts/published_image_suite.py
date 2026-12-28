@@ -94,6 +94,29 @@ def batches(rows):
     return {'include': jobs}
 
 
+def validate_archive(path):
+    """Return True only if a native first boot failed and v1 passed."""
+    import legacy_cgroup
+    if not legacy_cgroup.needs_legacy_host(path.name):
+        subprocess.run([sys.executable, str(Path(__file__).with_name('hosted_image_test.py')),
+                        '--file', str(path), '--runtime', 'incus'], check=True)
+        return False
+    if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise RuntimeError('disposable hosted runner required')
+    from hosted_image_test import InitialGuestTimeout, native_test, unpack
+    with tempfile.TemporaryDirectory(prefix='native-host-', dir=os.environ.get('RUNNER_TEMP')) as tmp:
+        folder = Path(tmp)
+        metadata, rootfs = unpack(path, folder, 'incus')
+        try:
+            native_test(folder, metadata, rootfs)
+            return False
+        except InitialGuestTimeout as exc:
+            print('Native first boot failed:', exc, flush=True)
+    legacy_cgroup.validate(path)
+    print('::warning::' + path.name + ' passed boot, network, SSH listener and restart only with cgroup v1.')
+    return True
+
+
 def validate_batch(items, repo):
     if not isinstance(items, list) or not 1 <= len(items) <= 6:
         raise ValueError('expected one to six templates')
@@ -116,14 +139,8 @@ def validate_batch(items, repo):
                     raise ValueError('asset size mismatch')
                 if item.get('digest') and item['digest'] != 'sha256:' + Publisher.digest(path):
                     raise ValueError('asset checksum mismatch')
-                import legacy_cgroup
-                compatibility = legacy_cgroup.needs_legacy_host(name)
-                if compatibility:
-                    legacy_cgroup.validate(path)
-                else:
-                    subprocess.run([sys.executable, str(Path(__file__).with_name('hosted_image_test.py')),
-                                    '--file', str(path), '--runtime', 'incus'], check=True)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
+                compatibility = validate_archive(path)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'::error::{name}: {error}', flush=True)
             failures.append(name)
         finally:
