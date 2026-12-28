@@ -14,6 +14,8 @@
 
 `.github/known-image-issues.json` 按文件名、资产 ID 和更新时间记录已验证的旧模板限制。选择 `hosted-tests.yml` 的 `compatibility` 可单独复测这批模板。先在普通节点上启动，只有旧版 systemd 或首次就绪检查超时才会在隔离的 cgroup v1 虚拟机中对照测试。两种环境都要验证 SSH 监听、外网和重启，只有兼容环境通过时才显示警告。
 
+在 `hosted-tests.yml` 的 `image` 中可用空格分隔 1 到 64 个精确模板文件名。指定文件时会覆盖套件选择，重复或缺失的文件会使整个请求失败。留空则按套件执行。
+
 ## 说明
 
 已预安装：openssh、lsof、curl、wget、sudo、nano、sshpass

@@ -31,14 +31,25 @@ def published(publisher):
     return list(assets.values())
 
 
-def matrix(assets,repo,scope,kind):
+def matrix(assets, repo, scope, kind, image=''):
+    # An explicit list overrides the suite and includes archived snapshots.
+    requested = image.split()
+    if image:
+        if not 1 <= len(requested) <= 64 or len(set(requested)) != len(requested):
+            raise ValueError('specify 1 to 64 distinct published filenames')
+        if any(not re.fullmatch(r'[A-Za-z0-9_.-]+[.]tar[.](?:xz|zst|gz)', name)
+               for name in requested):
+            raise ValueError('invalid template filename')
+        names = set(requested)
+        assets = [asset for asset in assets if asset['name'] in names]
+        scope = 'full'
     rows=[]
     issue_file=Path('.github/known-image-issues.json')
     issues=json.loads(issue_file.read_text())['issues'] if issue_file.is_file() else []
     selected=[]
     for asset in assets:
         issue=next((i for i in issues if i['image']==asset['name'] and i['asset_id']==asset['id'] and i['updated_at']==asset['updated_at']),None)
-        if issue and scope not in ('full', 'legacy', 'compatibility') and not os.environ.get('IMAGE'):
+        if issue and scope not in ('full', 'legacy', 'compatibility'):
             print('Archived incompatible image excluded:',asset['name'],issue['reason'])
         else:selected.append(asset)
     assets=selected
@@ -74,6 +85,11 @@ def matrix(assets,repo,scope,kind):
             elif '_cloud.' in name:continue
         rows.append(dict(image=name, arch=arch, tag=asset['tag'], size=asset['size'],
                          digest=asset.get('digest')))
+    if requested:
+        missing = names.difference(row['image'] for row in rows)
+        if missing:
+            raise ValueError('unavailable templates for this architecture or kind: '
+                             + ', '.join(sorted(missing)))
     if not rows:
         raise ValueError('no published images selected')
     return batches(rows)
@@ -164,9 +180,7 @@ def main():
     publisher=Publisher(repo,os.environ['GH_TOKEN'])
     if args.command=='matrix':
         assets=published(publisher)
-        if os.environ.get('IMAGE'):
-            assets=[a for a in assets if a['name']==os.environ['IMAGE']]
-        value=matrix(assets,repo.split('/')[-1],'full' if os.environ.get('IMAGE') else args.scope,args.kind)
+        value = matrix(assets, repo.split('/')[-1], args.scope, args.kind, os.environ.get('IMAGE', ''))
         encoded=json.dumps(value,separators=(',',':'))
         with open(os.environ['GITHUB_OUTPUT'],'a') as stream:print('matrix='+encoded,file=stream)
         print('Published image test jobs:',len(value['include']))

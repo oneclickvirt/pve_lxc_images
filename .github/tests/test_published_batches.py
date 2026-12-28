@@ -37,6 +37,19 @@ class TestBatches(unittest.TestCase):
         self.assertCountEqual([row['first'] for row in rows],
                               [items[1]['name'], items[2]['name']])
 
+    def test_exact_templates_are_all_selected_or_rejected(self):
+        names = [f'old_{n}_amd64.tar.zst' for n in range(63)] + ['old_arm64.tar.gz']
+        assets = [asset(name, 'old') for name in names] + [asset('other_amd64.tar.xz')]
+        jobs = matrix(assets, 'pve_lxc_images', 'smoke', 'container', ' '.join(names))['include']
+        self.assertCountEqual([job['first'] for job in jobs], names)
+        self.assertEqual(sum(job['arch'] == 'arm64' for job in jobs), 1)
+        for value in (' ', names[0] + ' ' + names[0], '../' + names[0], 'vm.qcow2',
+                      names[0] + ' missing.tar.gz', ' '.join(names + ['other_amd64.tar.xz'])):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                matrix(assets, 'pve_lxc_images', 'full', 'container', value)
+        with self.assertRaisesRegex(ValueError, 'old_arm64'):
+            matrix(assets, 'lxc_amd64_images', 'full', 'container', ' '.join(names))
+
     def test_failure_does_not_skip_remaining_images(self):
         with patch('published_image_suite.subprocess.run', side_effect=OSError('fixture')) as run:
             with self.assertRaises(SystemExit):

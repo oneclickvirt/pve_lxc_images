@@ -16,6 +16,7 @@ metadata:
 - 按系统及架构过滤真实文件名；结果为空即为不可用，不自动以 amd64 替代 ARM64。
 - 区分 rootfs/LXC、Incus/LXD 元数据配对、QCOW2/KVM 和 ISO，导入前核对校验及验证信息，不将模板当作程序执行。
 - 使用 hosted-tests.yml 的 compatibility 套件复测历史模板。仅对 .github/known-image-issues.json 中已确认的具体归档提示 cgroup v1 要求，先核对资产 ID 和更新时间。
+- 在 `hosted-tests.yml` 的 `image` 中可用空格分隔 1 到 64 个精确模板文件名。指定文件时会覆盖套件选择，重复或缺失的文件会使整个请求失败。留空则按套件执行。
 
 ## 安装和更新
 

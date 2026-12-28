@@ -16,6 +16,7 @@ Find and verify current pve_lxc_images operating-system image release assets for
 - Filter asset names using the requested OS and architecture; an empty match means unavailable, never substitute amd64 for ARM64.
 - Keep rootfs/LXC, Incus/LXD metadata pairs, QCOW2/KVM and ISO artifacts distinct. Review published checksum/validation metadata before importing; do not execute templates as programs.
 - Use the compatibility suite in hosted-tests.yml to check legacy archives. Apply a cgroup v1 requirement only to a confirmed archive in .github/known-image-issues.json. Verify its asset ID and update time before relying on that result.
+- In `hosted-tests.yml`, set `image` to 1 to 64 distinct template filenames separated by spaces. This overrides suite selection. Missing or duplicate names fail the whole request. Leave the field empty to run the selected suite.
 
 ## Install and update
 
