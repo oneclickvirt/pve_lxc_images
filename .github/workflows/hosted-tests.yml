@@ -18,23 +18,42 @@ name: Hosted published image tests
         default: ''
   schedule:
   - cron: 27 3 * * 1
+  # Releases published with GITHUB_TOKEN do not trigger a release event.
+  workflow_run:
+    workflows: [Refresh maintained PVE LXC templates]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+    - .github/workflows/hosted-tests.yml
+    - .github/scripts/published_image_suite.py
+    - .github/scripts/hosted_image_test.py
+    - .github/scripts/prepare_hosted_runtime.sh
+    - .github/scripts/provision_pct_guest.sh
 permissions:
   contents: read
 concurrency:
-  group: hosted-published-image-tests-${{ inputs.image && github.run_id || inputs.scope || 'smoke' }}
+  group: hosted-published-image-tests-${{ inputs.image && github.run_id || inputs.scope || github.event_name }}
   cancel-in-progress: false
 jobs:
   catalog:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - id: catalog
       env:
         GH_TOKEN: ${{ github.token }}
-        SCOPE: ${{ inputs.scope || 'smoke' }}
+        SCOPE: ${{ inputs.scope || (github.event_name == 'schedule' && 'smoke') || 'maintained' }}
         IMAGE: ${{ inputs.image }}
       run: python3 .github/scripts/published_image_suite.py matrix --scope "$SCOPE"
         --kind container
@@ -49,6 +68,8 @@ jobs:
       matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Prepare disposable runtime
       run: bash .github/scripts/prepare_hosted_runtime.sh incus
     - name: Verify downloads and validate guest boot, SSH, network and restart

@@ -17,6 +17,7 @@ metadata:
 - 区分 rootfs/LXC、Incus/LXD 元数据配对、QCOW2/KVM 和 ISO，导入前核对校验及验证信息，不将模板当作程序执行。
 - 使用 hosted-tests.yml 的 compatibility 套件复测历史模板。仅对 .github/known-image-issues.json 中已确认的具体归档提示 cgroup v1 要求，先核对资产 ID 和更新时间。
 - 在 `hosted-tests.yml` 的 `image` 中可用空格分隔 1 到 64 个精确模板文件名。指定文件时会覆盖套件选择，重复或缺失的文件会使整个请求失败。留空则按套件执行。
+- 默认分支刷新成功后，检查自动运行的 `maintained` 套件。它在 Incus 中复测每种系统版本、架构和变体的最新发布包。每周的 `smoke` 只做抽测，原生 PVE 的 `pct` 开设需单独验证。
 
 ## 安装和更新
 

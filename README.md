@@ -10,7 +10,9 @@
 
 ## 持续维护的模板
 
-`maintained` 发布使用组织 `lxc_amd64_images` 的公开镜像作为来源，在 GitHub 托管 runner 上验证启动、SSH、HTTPS/DNS 和重启，再无损重压缩成 Proxmox 支持的 `.tar.zst`，重新验证后发布。每周自动同步，支持手动选择发行版。历史发布文件继续保留。
+`maintained` 每周同步，支持手动选择发行版。发布前在 GitHub 托管 runner 上验证源镜像和重压缩后的 `.tar.zst` 模板，历史文件继续保留。
+
+默认分支刷新成功后，`hosted-tests.yml` 会从 GitHub Releases 重新下载各系统版本、架构和变体的最新模板，在 Incus 中检查启动、SSH 监听、HTTPS/DNS 和重启。更新主分支的验证流程也会触发这套测试。原生 PVE 的 `pct` 开设需单独验证。
 
 `.github/known-image-issues.json` 按文件名、资产 ID 和更新时间记录已验证的旧模板限制。选择 `hosted-tests.yml` 的 `compatibility` 可单独复测这批模板。先在普通节点上启动，只有旧版 systemd 或首次就绪检查超时才会在隔离的 cgroup v1 虚拟机中对照测试。两种环境都要验证 SSH 监听、外网和重启，只有兼容环境通过时才显示警告。
 
